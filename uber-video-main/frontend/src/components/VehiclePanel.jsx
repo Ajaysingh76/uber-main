@@ -160,6 +160,7 @@ const VehiclePanel = (props) => {
                     <div
                         key={v.type}
                         onClick={() => {
+                            props.setVehiclePanel(false);
                             props.setConfirmRidePanel(true);
                             props.selectVehicle(v.type);
                         }}

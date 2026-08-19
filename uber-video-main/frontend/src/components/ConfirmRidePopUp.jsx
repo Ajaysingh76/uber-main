@@ -5,25 +5,39 @@ import { useNavigate } from 'react-router-dom'
 
 const ConfirmRidePopUp = (props) => {
     const [ otp, setOtp ] = useState('')
+    const [ error, setError ] = useState('')
+    const [ submitting, setSubmitting ] = useState(false)
     const navigate = useNavigate()
 
     const submitHander = async (e) => {
         e.preventDefault()
+        if (!props.ride?._id || submitting) return
 
-        const response = await axios.get(`${import.meta.env.VITE_BASE_URL}/rides/start-ride`, {
-            params: {
-                rideId: props.ride._id,
-                otp: otp
-            },
-            headers: {
-                Authorization: `Bearer ${localStorage.getItem('token')}`
+        setSubmitting(true)
+        setError('')
+
+        try {
+            const response = await axios.get(`${import.meta.env.VITE_BASE_URL}/rides/start-ride`, {
+                params: {
+                    rideId: props.ride._id,
+                    otp: otp
+                },
+                headers: {
+                    Authorization: `Bearer ${localStorage.getItem('token')}`
+                },
+                timeout: 15000
+            })
+
+            if (response.status === 200) {
+                props.setConfirmRidePopupPanel(false)
+                props.setRidePopupPanel(false)
+                navigate('/captain-riding', { state: { ride: response.data } })
             }
-        })
-
-        if (response.status === 200) {
-            props.setConfirmRidePopupPanel(false)
-            props.setRidePopupPanel(false)
-            navigate('/captain-riding', { state: { ride: props.ride } })
+        } catch (requestError) {
+            console.error('Unable to start ride', requestError)
+            setError(requestError.response?.data?.message || 'Unable to start this ride. Check the OTP and try again.')
+        } finally {
+            setSubmitting(false)
         }
 
 
@@ -34,6 +48,7 @@ const ConfirmRidePopUp = (props) => {
                 props.setRidePopupPanel(false)
             }}><i className="text-3xl text-gray-200 ri-arrow-down-wide-line"></i></h5>
             <h3 className='text-2xl font-semibold mb-5'>Confirm this ride to Start</h3>
+            {error && <p role='alert' className='mb-3 text-sm text-red-600'>{error}</p>}
             <div className='flex items-center justify-between p-3 border-2 border-yellow-400 rounded-lg mt-4'>
                 <div className='flex items-center gap-3 '>
                     <img className='h-12 rounded-full object-cover w-12' src="https://i.pinimg.com/236x/af/26/28/af26280b0ca305be47df0b799ed1b12b.jpg" alt="" />
@@ -70,8 +85,8 @@ const ConfirmRidePopUp = (props) => {
                     <form onSubmit={submitHander}>
                         <input value={otp} onChange={(e) => setOtp(e.target.value)} type="text" className='bg-[#eee] px-6 py-4 font-mono text-lg rounded-lg w-full mt-3' placeholder='Enter OTP' />
 
-                        <button className='w-full mt-5 text-lg flex justify-center bg-green-600 text-white font-semibold p-3 rounded-lg'>Confirm</button>
-                        <button onClick={() => {
+                        <button disabled={submitting} className='w-full mt-5 text-lg flex justify-center bg-green-600 text-white font-semibold p-3 rounded-lg disabled:opacity-50'>{submitting ? 'Starting…' : 'Confirm'}</button>
+                        <button type='button' onClick={() => {
                             props.setConfirmRidePopupPanel(false)
                             props.setRidePopupPanel(false)
 

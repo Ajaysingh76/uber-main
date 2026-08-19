@@ -14,24 +14,29 @@ const UserProtectWrapper = ({
     useEffect(() => {
         if (!token) {
             navigate('/login')
+            return undefined
         }
 
+        let cancelled = false
         axios.get(`${import.meta.env.VITE_BASE_URL}/users/profile`, {
             headers: {
                 Authorization: `Bearer ${token}`
-            }
+            },
+            timeout: 12000
         }).then(response => {
-            if (response.status === 200) {
+            if (!cancelled && response.status === 200) {
                 setUser(response.data)
                 setIsLoading(false)
             }
         })
-            .catch(err => {
-                console.log(err)
+            .catch(() => {
+                if (cancelled) return
                 localStorage.removeItem('token')
                 navigate('/login')
             })
-    }, [ token ])
+
+        return () => { cancelled = true }
+    }, [ navigate, setUser, token ])
 
     if (isLoading) {
         return (

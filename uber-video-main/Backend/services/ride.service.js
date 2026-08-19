@@ -1,6 +1,5 @@
 const rideModel = require('../models/ride.model');
 const mapService = require('./maps.service');
-const bcrypt = require('bcrypt');
 const crypto = require('crypto');
 
 async function getFare(pickup, destination) {
@@ -92,10 +91,15 @@ module.exports.createRide = async ({
 
 
 
-    const ride = rideModel.create({
+    if (!Object.prototype.hasOwnProperty.call(fare, vehicleType)) {
+        throw new Error('Invalid vehicle type');
+    }
+
+    const ride = await rideModel.create({
         user,
         pickup,
         destination,
+        vehicleType,
         otp: getOtp(6),
         fare: fare[ vehicleType ]
     })
@@ -185,4 +189,3 @@ module.exports.endRide = async ({ rideId, captain }) => {
 
     return ride;
 }
-

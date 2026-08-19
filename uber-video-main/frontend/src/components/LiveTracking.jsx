@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 import { MapContainer, TileLayer, Marker, Popup, useMap, Polyline, ZoomControl } from 'react-leaflet'
 import 'leaflet/dist/leaflet.css'
 import L from 'leaflet'
@@ -24,6 +24,9 @@ const destinationIcon = new L.Icon({
     iconAnchor: [20, 40]
 });
 
+const coordinateCache = new Map();
+const COORDINATE_CACHE_TTL = 5 * 60 * 1000;
+
 const MapController = ({ pickupCoords, destCoords }) => {
     const map = useMap();
     useEffect(() => {
@@ -40,46 +43,79 @@ const MapController = ({ pickupCoords, destCoords }) => {
     return null;
 };
 
-const LiveTracking = ({ pickup, destination }) => {
+const getCoords = async (address, signal) => {
+    const cacheKey = address.trim().toLowerCase();
+    const cached = coordinateCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) return cached.coords;
+
+    const query = async (q) => {
+        const response = await axios.get('https://nominatim.openstreetmap.org/search', {
+            params: {
+                q,
+                format: 'json',
+                limit: 5,
+                countrycodes: 'in',
+                addressdetails: 1,
+                'accept-language': 'en',
+                viewbox: '68.1766451354,35.4940095078,97.4025614766,7.96553477623',
+                bounded: 0
+            },
+            headers: { 'User-Agent': 'UberClone/1.0 contact@uber-clone.dev' },
+            signal,
+            timeout: 12000
+        })
+        return response.data
+    }
+
+    try {
+        let results = await query(address)
+
+        // A long address can occasionally return no result. Fall back to its
+        // locality without changing the user's selected address.
+        if (!results?.length) {
+            const shortAddress = address.split(',').slice(0, 2).join(',').trim()
+            if (shortAddress && shortAddress !== address) {
+                results = await query(shortAddress)
+            }
+        }
+
+        const validResults = (results || []).filter(result => {
+            return Number.isFinite(Number(result.lat)) && Number.isFinite(Number(result.lon))
+        })
+
+        if (!validResults.length) return null
+
+        // Prefer a result whose display name contains the requested locality,
+        // then use Nominatim's importance as a tie breaker. This prevents a
+        // broad nearby place from winning over an explicitly selected result.
+        const requestedParts = address.toLowerCase().split(',').map(part => part.trim()).filter(Boolean)
+        const best = validResults.sort((a, b) => {
+            const aName = String(a.display_name || '').toLowerCase()
+            const bName = String(b.display_name || '').toLowerCase()
+            const aMatch = requestedParts.reduce((score, part) => score + (aName.includes(part) ? 1 : 0), 0)
+            const bMatch = requestedParts.reduce((score, part) => score + (bName.includes(part) ? 1 : 0), 0)
+            if (aMatch !== bMatch) return bMatch - aMatch
+            return Number(b.importance || 0) - Number(a.importance || 0)
+        })[0]
+
+        const coords = { lat: Number(best.lat), lng: Number(best.lon) };
+        coordinateCache.set(cacheKey, { coords, expiresAt: Date.now() + COORDINATE_CACHE_TTL });
+        return coords
+    } catch (error) {
+        if (error.code !== 'ERR_CANCELED' && error.name !== 'CanceledError') {
+            console.error('Geocoding error:', error)
+        }
+        return null
+    }
+}
+
+const LiveTracking = ({ pickup, destination, enabled = true }) => {
     const [currentPosition, setCurrentPosition] = useState({ lat: 28.6139, lng: 77.2090 });
     const [pickupCoords, setPickupCoords] = useState(null);
     const [destCoords, setDestCoords] = useState(null);
     const [route, setRoute] = useState([]);
 
-    const getCoords = async (address) => {
-        const query = async (q) => {
-            const res = await axios.get('https://nominatim.openstreetmap.org/search', {
-                params: {
-                    q,
-                    format: 'json',
-                    limit: 5,
-                    countrycodes: 'in',
-                    addressdetails: 1,
-                    'accept-language': 'en',
-                    // India bounding box for relevance boosting
-                    viewbox: '68.1766451354,7.96553477623,97.4025614766,35.4940095078',
-                    bounded: 0
-                },
-                headers: { 'User-Agent': 'UberClone/1.0 contact@uber-clone.dev' }
-            });
-            return res.data;
-        };
-        try {
-            // Try full address first
-            let results = await query(address);
-            // Fallback: try just first meaningful part (city/locality)
-            if (!results || results.length === 0) {
-                const short = address.split(',').slice(0, 2).join(',').trim();
-                results = await query(short);
-            }
-            if (results && results.length > 0) {
-                // Prefer results with importance > 0.3 (more specific matches)
-                const best = results.sort((a, b) => parseFloat(b.importance) - parseFloat(a.importance))[0];
-                return { lat: parseFloat(best.lat), lng: parseFloat(best.lon) };
-            }
-        } catch (e) { console.error('Geocoding error:', e); }
-        return null;
-    };
+    const geocodeRequestRef = useRef(0)
 
     useEffect(() => {
         navigator.geolocation?.getCurrentPosition(pos => {
@@ -88,22 +124,64 @@ const LiveTracking = ({ pickup, destination }) => {
     }, []);
 
     useEffect(() => {
-        const load = async () => {
-            if (pickup) { const c = await getCoords(pickup); if (c) setPickupCoords(c); }
-            if (destination) { const c = await getCoords(destination); if (c) setDestCoords(c); }
-        };
-        load();
-    }, [pickup, destination]);
+        if (!enabled) return undefined
+
+        const requestId = ++geocodeRequestRef.current
+        const controller = new AbortController()
+        const pickupAddress = pickup?.trim()
+        const destinationAddress = destination?.trim()
+
+        // Clear old markers and route immediately. Otherwise a new destination
+        // can show one address while the previous trip's line is still visible.
+        setPickupCoords(null)
+        setDestCoords(null)
+        setRoute([])
+
+        const timer = setTimeout(async () => {
+            const [nextPickup, nextDestination] = await Promise.all([
+                pickupAddress ? getCoords(pickupAddress, controller.signal) : Promise.resolve(null),
+                destinationAddress ? getCoords(destinationAddress, controller.signal) : Promise.resolve(null)
+            ])
+
+            if (controller.signal.aborted || requestId !== geocodeRequestRef.current) return
+
+            setPickupCoords(nextPickup)
+            setDestCoords(nextDestination)
+        }, 300)
+
+        return () => {
+            clearTimeout(timer)
+            controller.abort()
+        }
+    }, [pickup, destination, enabled]);
+
+    const routeRequestRef = useRef(0)
 
     useEffect(() => {
-        if (pickupCoords && destCoords) {
-            axios.get(`https://router.project-osrm.org/route/v1/driving/${pickupCoords.lng},${pickupCoords.lat};${destCoords.lng},${destCoords.lat}?overview=full&geometries=geojson`)
-                .then(res => {
-                    if (res.data.routes?.length > 0) {
-                        setRoute(res.data.routes[0].geometry.coordinates.map(c => [c[1], c[0]]));
-                    }
-                }).catch(console.error);
-        }
+        const requestId = ++routeRequestRef.current
+        const controller = new AbortController()
+
+        setRoute([])
+        if (!pickupCoords || !destCoords) return () => controller.abort()
+
+        axios.get(`https://router.project-osrm.org/route/v1/driving/${pickupCoords.lng},${pickupCoords.lat};${destCoords.lng},${destCoords.lat}?overview=full&geometries=geojson`, {
+            signal: controller.signal,
+            timeout: 15000
+        })
+            .then(response => {
+                if (controller.signal.aborted || requestId !== routeRequestRef.current) return
+                const coordinates = response.data.routes?.[0]?.geometry?.coordinates
+                if (coordinates?.length) {
+                    setRoute(coordinates.map(([lng, lat]) => [lat, lng]))
+                }
+            })
+            .catch(error => {
+                if (error.code !== 'ERR_CANCELED' && error.name !== 'CanceledError') {
+                    console.error('Routing error:', error)
+                }
+            })
+
+        return () => controller.abort()
     }, [pickupCoords, destCoords]);
 
     return (

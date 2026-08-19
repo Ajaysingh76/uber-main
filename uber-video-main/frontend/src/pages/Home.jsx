@@ -202,6 +202,12 @@ const Home = () => {
     const [vehicleType, setVehicleType] = useState(null)
     const [ride, setRide] = useState(null)
     const [showHistory, setShowHistory] = useState(false)
+    const [findingTrip, setFindingTrip] = useState(false)
+    const [fareError, setFareError] = useState('')
+    const pickupSuggestionRequestRef = useRef(0)
+    const destinationSuggestionRequestRef = useRef(0)
+    const pickupSuggestionTimerRef = useRef(null)
+    const destinationSuggestionTimerRef = useRef(null)
 
     const navigate = useNavigate()
 
@@ -210,7 +216,7 @@ const Home = () => {
 
     // ── Browser Back Button: one panel at a time ─────────────────
     useEffect(() => {
-        const handlePopState = (e) => {
+        const handlePopState = () => {
             if (waitingForDriver) {
                 setWaitingForDriver(false);
                 window.history.pushState({ panel: 'vehicleFound' }, '');
@@ -241,57 +247,98 @@ const Home = () => {
     useEffect(() => { if (waitingForDriver) window.history.pushState({ panel: 'waiting' }, ''); }, [waitingForDriver]);
 
     useEffect(() => {
-        socket.emit("join", { userType: "user", userId: user._id })
-    }, [user])
+        if (!user?._id) return undefined
 
-    socket.on('ride-confirmed', ride => {
+        socket.emit('join', { userType: 'user', userId: user._id })
 
-
-        setVehicleFound(false)
-        setWaitingForDriver(true)
-        setRide(ride)
-    })
-
-    socket.on('ride-started', ride => {
-        console.log("ride")
-        setWaitingForDriver(false)
-        navigate('/riding', { state: { ride } }) // Updated navigate to include ride data
-    })
-
-
-    const handlePickupChange = async (e) => {
-        setPickup(e.target.value)
-        try {
-            const response = await axios.get(`${import.meta.env.VITE_BASE_URL}/maps/get-suggestions`, {
-                params: { input: e.target.value },
-                headers: {
-                    Authorization: `Bearer ${localStorage.getItem('token')}`
-                }
-
-            })
-            setPickupSuggestions(response.data)
-        } catch {
-            // handle error
+        const handleRideConfirmed = (confirmedRide) => {
+            setVehicleFound(false)
+            setWaitingForDriver(true)
+            setRide(confirmedRide)
         }
+
+        const handleRideStarted = (startedRide) => {
+            setWaitingForDriver(false)
+            navigate('/riding', { state: { ride: startedRide } })
+        }
+
+        socket.on('ride-confirmed', handleRideConfirmed)
+        socket.on('ride-started', handleRideStarted)
+
+        return () => {
+            socket.off('ride-confirmed', handleRideConfirmed)
+            socket.off('ride-started', handleRideStarted)
+        }
+    }, [navigate, socket, user?._id])
+
+    useEffect(() => () => {
+        clearTimeout(pickupSuggestionTimerRef.current)
+        clearTimeout(destinationSuggestionTimerRef.current)
+    }, [])
+
+
+    const handlePickupChange = (e) => {
+        const value = e.target.value
+        const requestId = ++pickupSuggestionRequestRef.current
+        setPickup(value)
+        setFareError('')
+        clearTimeout(pickupSuggestionTimerRef.current)
+
+        if (value.trim().length < 3) {
+            setPickupSuggestions([])
+            return
+        }
+
+        pickupSuggestionTimerRef.current = setTimeout(async () => {
+            try {
+                const response = await axios.get(`${import.meta.env.VITE_BASE_URL}/maps/get-suggestions`, {
+                    params: { input: value },
+                    headers: {
+                        Authorization: `Bearer ${localStorage.getItem('token')}`
+                    },
+                    timeout: 12000
+                })
+                if (requestId === pickupSuggestionRequestRef.current) {
+                    setPickupSuggestions(Array.isArray(response.data) ? response.data : [])
+                }
+            } catch (error) {
+                if (requestId === pickupSuggestionRequestRef.current && error.code !== 'ERR_CANCELED') {
+                    setPickupSuggestions([])
+                }
+            }
+        }, 250)
     }
 
-    const handleDestinationChange = async (e) => {
-        setDestination(e.target.value)
-        try {
-            const response = await axios.get(`${import.meta.env.VITE_BASE_URL}/maps/get-suggestions`, {
-                params: { input: e.target.value },
-                headers: {
-                    Authorization: `Bearer ${localStorage.getItem('token')}`
-                }
-            })
-            setDestinationSuggestions(response.data)
-        } catch {
-            // handle error
-        }
-    }
+    const handleDestinationChange = (e) => {
+        const value = e.target.value
+        const requestId = ++destinationSuggestionRequestRef.current
+        setDestination(value)
+        setFareError('')
+        clearTimeout(destinationSuggestionTimerRef.current)
 
-    const submitHandler = (e) => {
-        e.preventDefault()
+        if (value.trim().length < 3) {
+            setDestinationSuggestions([])
+            return
+        }
+
+        destinationSuggestionTimerRef.current = setTimeout(async () => {
+            try {
+                const response = await axios.get(`${import.meta.env.VITE_BASE_URL}/maps/get-suggestions`, {
+                    params: { input: value },
+                    headers: {
+                        Authorization: `Bearer ${localStorage.getItem('token')}`
+                    },
+                    timeout: 12000
+                })
+                if (requestId === destinationSuggestionRequestRef.current) {
+                    setDestinationSuggestions(Array.isArray(response.data) ? response.data : [])
+                }
+            } catch (error) {
+                if (requestId === destinationSuggestionRequestRef.current && error.code !== 'ERR_CANCELED') {
+                    setDestinationSuggestions([])
+                }
+            }
+        }, 250)
     }
 
     useGSAP(function () {
@@ -367,23 +414,36 @@ const Home = () => {
 
 
     async function findTrip() {
-        setVehiclePanel(true)
+        if (!pickup.trim() || !destination.trim() || findingTrip) return
+
+        setFindingTrip(true)
+        setFareError('')
         setPanelOpen(false)
 
-        const response = await axios.get(`${import.meta.env.VITE_BASE_URL}/rides/get-fare`, {
-            params: { pickup, destination },
-            headers: {
-                Authorization: `Bearer ${localStorage.getItem('token')}`
-            }
-        })
+        try {
+            const response = await axios.get(`${import.meta.env.VITE_BASE_URL}/rides/get-fare`, {
+                params: { pickup, destination },
+                headers: {
+                    Authorization: `Bearer ${localStorage.getItem('token')}`
+                },
+                timeout: 20000
+            })
 
-
-        setFare(response.data)
-
-
+            setFare(response.data)
+            setVehiclePanel(true)
+        } catch (error) {
+            console.error('Unable to find fare', error)
+            setFareError(error.response?.data?.message || 'We could not calculate the fare. Please try again.')
+        } finally {
+            setFindingTrip(false)
+        }
     }
 
     async function createRide() {
+        if (!vehicleType) {
+            throw new Error('Choose a vehicle before creating the ride.')
+        }
+
         const response = await axios.post(`${import.meta.env.VITE_BASE_URL}/rides/create`, {
             pickup,
             destination,
@@ -391,30 +451,36 @@ const Home = () => {
         }, {
             headers: {
                 Authorization: `Bearer ${localStorage.getItem('token')}`
-            }
+            },
+            timeout: 20000
         })
 
-
+        return response.data
     }
 
     return (
         <div className='h-screen relative overflow-hidden'>
-            {/* Uber logo */}
-            <img className='w-16 absolute left-5 top-5 z-20' src="https://upload.wikimedia.org/wikipedia/commons/c/cc/Uber_logo_2018.png" alt="" />
+            {/* Header controls stay in their own layer above the map and sheets. */}
+            <div
+                aria-hidden={panelOpen}
+                className={`absolute inset-x-0 top-0 z-30 flex items-start justify-between px-5 pt-5 pointer-events-none transition-opacity duration-150 ${panelOpen ? 'invisible opacity-0' : 'visible opacity-100'}`}
+            >
+                <img className='w-16 pointer-events-auto' src="https://upload.wikimedia.org/wikipedia/commons/c/cc/Uber_logo_2018.png" alt="Uber" />
 
-            {/* History button top-right */}
-            <button
-                onClick={() => setShowHistory(true)}
-                className="absolute right-5 top-5 z-20 w-10 h-10 bg-white rounded-full shadow-md flex items-center justify-center border border-gray-100"
-                title="Ride History">
-                <i className="ri-history-line text-gray-700 text-lg"></i>
-            </button>
+                {/* History button top-right */}
+                <button
+                    onClick={() => setShowHistory(true)}
+                    className="w-10 h-10 bg-white rounded-full shadow-md flex items-center justify-center border border-gray-100 pointer-events-auto"
+                    title="Ride History">
+                    <i className="ri-history-line text-gray-700 text-lg"></i>
+                </button>
+            </div>
 
             <div className='h-screen w-screen relative z-0'>
-                <LiveTracking pickup={pickup} destination={destination} />
+                <LiveTracking pickup={pickup} destination={destination} enabled={!panelOpen} />
             </div>
-            <div className='flex flex-col justify-end h-screen absolute top-0 w-full z-10 pointer-events-none'>
-                <div className='h-[30%] p-6 bg-white relative pointer-events-auto shadow-[0_-10px_20px_rgba(0,0,0,0.1)] rounded-t-3xl'>
+            <div className='fixed inset-x-0 bottom-0 h-screen flex flex-col justify-end w-full z-10 pointer-events-none'>
+                <div className='h-[30%] min-h-[250px] p-6 bg-white relative z-10 pointer-events-auto shadow-[0_-10px_20px_rgba(0,0,0,0.1)] rounded-t-3xl'>
                     <h5 ref={panelCloseRef} onClick={() => {
                         setPanelOpen(false)
                     }} className='absolute opacity-0 right-6 top-6 text-2xl'>
@@ -422,9 +488,13 @@ const Home = () => {
                     </h5>
                     <h4 className='text-2xl font-bold'>Where to?</h4>
                     <form className='relative py-3' onSubmit={(e) => {
-                        submitHandler(e)
+                        e.preventDefault()
+                        findTrip()
                     }}>
-                        <div className="line absolute h-16 w-1 top-[50%] -translate-y-1/2 left-5 bg-gray-800 rounded-full"></div>
+                        <div
+                            aria-hidden='true'
+                            className={`pointer-events-none absolute h-16 w-1 top-[50%] -translate-y-1/2 left-5 bg-gray-800 rounded-full transition-opacity duration-150 ${panelOpen ? 'opacity-0' : 'opacity-100'}`}
+                        ></div>
                         <input
                             onClick={() => {
                                 setPanelOpen(true)
@@ -449,16 +519,20 @@ const Home = () => {
                     </form>
                     <button
                         onClick={findTrip}
-                        disabled={!pickup || !destination}
-                        className={`px-4 py-3 rounded-xl mt-2 w-full font-bold text-lg tracking-wide transition-all ${pickup && destination ? 'bg-black text-white' : 'bg-gray-100 text-gray-400 cursor-not-allowed'}`}>
-                        Find Trip
+                        disabled={!pickup || !destination || findingTrip}
+                        className={`px-4 py-3 rounded-xl mt-2 w-full font-bold text-lg tracking-wide transition-all ${pickup && destination && !findingTrip ? 'bg-black text-white' : 'bg-gray-100 text-gray-400 cursor-not-allowed'}`}>
+                        {findingTrip ? 'Finding rides…' : 'Find Trip'}
                     </button>
+                    {fareError && (
+                        <p role='alert' className='mt-2 text-sm text-red-600'>
+                            {fareError}
+                        </p>
+                    )}
                 </div>
-                <div ref={panelRef} className='bg-white h-0 pointer-events-auto'>
+                <div ref={panelRef} className='bg-white h-0 pointer-events-auto relative z-20 overflow-y-auto'>
                     <LocationSearchPanel
                         suggestions={activeField === 'pickup' ? pickupSuggestions : destinationSuggestions}
                         setPanelOpen={setPanelOpen}
-                        setVehiclePanel={setVehiclePanel}
                         setPickup={setPickup}
                         setDestination={setDestination}
                         activeField={activeField}

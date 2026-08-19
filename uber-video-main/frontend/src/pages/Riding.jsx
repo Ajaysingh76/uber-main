@@ -1,4 +1,4 @@
-import React, { useState, useContext } from 'react'
+import React, { useState, useContext, useEffect } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { SocketContext } from '../context/SocketContext'
 import LiveTracking from '../components/LiveTracking'
@@ -238,9 +238,15 @@ const Riding = () => {
     const [showPayment, setShowPayment] = useState(false)
     const [selectedMethod, setSelectedMethod] = useState(null) // null = not chosen yet
 
-    socket.on('ride-ended', () => {
-        // payment required first
-    });
+    useEffect(() => {
+        const handleRideEnded = () => {
+            // Keep the payment sheet under the user's control. The event is
+            // still subscribed to so a completed ride can be handled later.
+        }
+
+        socket.on('ride-ended', handleRideEnded)
+        return () => socket.off('ride-ended', handleRideEnded)
+    }, [socket])
 
     const handlePaymentSuccess = () => {
         setShowPayment(false);
@@ -263,7 +269,7 @@ const Riding = () => {
 
             {/* Map half */}
             <div className="flex-1 min-h-0">
-                <LiveTracking destination={ride?.destination} />
+                <LiveTracking pickup={ride?.pickup} destination={ride?.destination} />
             </div>
 
             {/* Bottom card */}

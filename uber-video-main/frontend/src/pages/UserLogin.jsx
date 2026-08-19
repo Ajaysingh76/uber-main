@@ -7,7 +7,7 @@ import axios from 'axios'
 const UserLogin = () => {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
-  const [userData, setUserData] = useState({})
+  const [error, setError] = useState('')
 
   const { user, setUser } = useContext(UserDataContext)
   const navigate = useNavigate()
@@ -21,6 +21,7 @@ const UserLogin = () => {
     }
 
     try {
+      setError('')
       const response = await axios.post(`${import.meta.env.VITE_BASE_URL}/users/login`, userData)
 
       if (response.status === 200) {
@@ -31,6 +32,7 @@ const UserLogin = () => {
       }
     } catch (err) {
       console.error(err)
+      setError(err.response?.data?.message || err.response?.data?.errors?.[0]?.msg || 'Something went wrong. Make sure the backend server is running.')
     }
 
     setEmail('')
@@ -67,6 +69,12 @@ const UserLogin = () => {
               placeholder='••••••••'
             />
           </div>
+
+          {error && (
+            <div className='mb-5 bg-red-50 border border-red-200 text-red-600 text-sm rounded-xl px-4 py-3'>
+              {error}
+            </div>
+          )}
 
           <button
             className='bg-uber-dark text-white font-semibold rounded-xl px-4 py-3 w-full text-lg hover:bg-black hover:shadow-lg transition-all duration-200 hover:-translate-y-0.5'

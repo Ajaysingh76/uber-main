@@ -4,6 +4,44 @@ const mapService = require('../services/maps.service');
 const { sendMessageToSocketId } = require('../socket');
 const rideModel = require('../models/ride.model');
 
+const notifyNearbyCaptains = async (ride, pickup) => {
+    let captainsInRadius = [];
+
+    try {
+        const pickupCoordinates = await mapService.getAddressCoordinate(pickup);
+        captainsInRadius = await mapService.getCaptainsInTheRadius(
+            pickupCoordinates.ltd,
+            pickupCoordinates.lng,
+            2
+        );
+
+    } catch (error) {
+        console.error('Unable to find nearby captains:', error);
+    }
+
+    try {
+        // This clone is commonly run with the user and captain in separate
+        // browser windows/devices. If nobody is within the strict 2 km radius,
+        // still deliver the request to a connected captain so the demo flow can
+        // continue instead of leaving the user searching forever.
+        if (!captainsInRadius.length) {
+            captainsInRadius = await mapService.getConnectedCaptains();
+        }
+
+        captainsInRadius.forEach(captain => {
+            if (captain.socketId) {
+                sendMessageToSocketId(captain.socketId, {
+                    event: 'new-ride',
+                    data: ride
+                });
+            }
+        });
+    } catch (error) {
+        // Ride creation has already succeeded. Log dispatch failures without
+        // attempting to send a second HTTP response.
+        console.error('Unable to notify connected captains:', error);
+    }
+};
 
 module.exports.createRide = async (req, res) => {
     const errors = validationResult(req);
@@ -11,30 +49,18 @@ module.exports.createRide = async (req, res) => {
         return res.status(400).json({ errors: errors.array() });
     }
 
-    const { userId, pickup, destination, vehicleType } = req.body;
+    const { pickup, destination, vehicleType } = req.body;
 
     try {
         const ride = await rideService.createRide({ user: req.user._id, pickup, destination, vehicleType });
-        res.status(201).json(ride);
+        const rideWithUser = await rideModel.findById(ride._id).populate('user');
 
-        const pickupCoordinates = await mapService.getAddressCoordinate(pickup);
+        if (!rideWithUser) {
+            return res.status(500).json({ message: 'Ride was created but could not be loaded' });
+        }
 
-
-
-        const captainsInRadius = await mapService.getCaptainsInTheRadius(pickupCoordinates.ltd, pickupCoordinates.lng, 2);
-
-        ride.otp = ""
-
-        const rideWithUser = await rideModel.findOne({ _id: ride._id }).populate('user');
-
-        captainsInRadius.map(captain => {
-
-            sendMessageToSocketId(captain.socketId, {
-                event: 'new-ride',
-                data: rideWithUser
-            })
-
-        })
+        res.status(201).json(rideWithUser);
+        notifyNearbyCaptains(rideWithUser, pickup);
 
     } catch (err) {
 
@@ -71,10 +97,12 @@ module.exports.confirmRide = async (req, res) => {
     try {
         const ride = await rideService.confirmRide({ rideId, captain: req.captain });
 
-        sendMessageToSocketId(ride.user.socketId, {
-            event: 'ride-confirmed',
-            data: ride
-        })
+        if (ride.user?.socketId) {
+            sendMessageToSocketId(ride.user.socketId, {
+                event: 'ride-confirmed',
+                data: ride
+            });
+        }
 
         return res.status(200).json(ride);
     } catch (err) {
@@ -97,10 +125,12 @@ module.exports.startRide = async (req, res) => {
 
         console.log(ride);
 
-        sendMessageToSocketId(ride.user.socketId, {
-            event: 'ride-started',
-            data: ride
-        })
+        if (ride.user?.socketId) {
+            sendMessageToSocketId(ride.user.socketId, {
+                event: 'ride-started',
+                data: ride
+            });
+        }
 
         return res.status(200).json(ride);
     } catch (err) {
@@ -119,15 +149,17 @@ module.exports.endRide = async (req, res) => {
     try {
         const ride = await rideService.endRide({ rideId, captain: req.captain });
 
-        sendMessageToSocketId(ride.user.socketId, {
-            event: 'ride-ended',
-            data: ride
-        })
+        if (ride.user?.socketId) {
+            sendMessageToSocketId(ride.user.socketId, {
+                event: 'ride-ended',
+                data: ride
+            });
+        }
 
 
 
         return res.status(200).json(ride);
     } catch (err) {
         return res.status(500).json({ message: err.message });
-    } s
+    }
 }

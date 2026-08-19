@@ -19,6 +19,11 @@ const rideSchema = new mongoose.Schema({
         type: String,
         required: true,
     },
+    vehicleType: {
+        type: String,
+        enum: [ 'car_ac', 'car_nonac', 'moto_lite', 'moto_heavy', 'erickshaw', 'auto', 'parcel', 'car', 'moto' ],
+        required: true,
+    },
     fare: {
         type: Number,
         required: true,

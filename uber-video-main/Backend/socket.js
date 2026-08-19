@@ -19,6 +19,8 @@ function initializeSocket(server) {
         socket.on('join', async (data) => {
             const { userId, userType } = data;
 
+            if (!userId || ![ 'user', 'captain' ].includes(userType)) return;
+
             if (userType === 'user') {
                 await userModel.findByIdAndUpdate(userId, { socketId: socket.id });
             } else if (userType === 'captain') {
@@ -30,14 +32,14 @@ function initializeSocket(server) {
         socket.on('update-location-captain', async (data) => {
             const { userId, location } = data;
 
-            if (!location || !location.ltd || !location.lng) {
+            if (!userId || !location || !Number.isFinite(Number(location.ltd)) || !Number.isFinite(Number(location.lng))) {
                 return socket.emit('error', { message: 'Invalid location data' });
             }
 
             await captainModel.findByIdAndUpdate(userId, {
                 location: {
-                    ltd: location.ltd,
-                    lng: location.lng
+                    ltd: Number(location.ltd),
+                    lng: Number(location.lng)
                 }
             });
         });
@@ -49,13 +51,8 @@ function initializeSocket(server) {
 }
 
 const sendMessageToSocketId = (socketId, messageObject) => {
-
-console.log(messageObject);
-
-    if (io) {
+    if (io && socketId && messageObject?.event) {
         io.to(socketId).emit(messageObject.event, messageObject.data);
-    } else {
-        console.log('Socket.io not initialized.');
     }
 }
 

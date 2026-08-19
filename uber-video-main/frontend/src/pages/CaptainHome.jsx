@@ -1,11 +1,10 @@
-import React, { useRef, useState } from 'react'
+import React, { useRef, useState, useEffect, useContext } from 'react'
 import { Link } from 'react-router-dom'
 import CaptainDetails from '../components/CaptainDetails'
 import RidePopUp from '../components/RidePopUp'
 import { useGSAP } from '@gsap/react'
 import gsap from 'gsap'
 import ConfirmRidePopUp from '../components/ConfirmRidePopUp'
-import { useEffect, useContext } from 'react'
 import { SocketContext } from '../context/SocketContext'
 import { CaptainDataContext } from '../context/CapatainContext'
 import axios from 'axios'
@@ -18,11 +17,14 @@ const CaptainHome = () => {
     const ridePopupPanelRef = useRef(null)
     const confirmRidePopupPanelRef = useRef(null)
     const [ ride, setRide ] = useState(null)
+    const [ rideError, setRideError ] = useState('')
 
     const { socket } = useContext(SocketContext)
     const { captain } = useContext(CaptainDataContext)
 
     useEffect(() => {
+        if (!captain?._id) return undefined
+
         socket.emit('join', {
             userId: captain._id,
             userType: 'captain'
@@ -45,33 +47,43 @@ const CaptainHome = () => {
         const locationInterval = setInterval(updateLocation, 10000)
         updateLocation()
 
-        // return () => clearInterval(locationInterval)
-    }, [])
+        const handleNewRide = (newRide) => {
+            setRideError('')
+            setRide(newRide)
+            setRidePopupPanel(true)
+        }
 
-    socket.on('new-ride', (data) => {
+        socket.on('new-ride', handleNewRide)
 
-        setRide(data)
-        setRidePopupPanel(true)
-
-    })
+        return () => {
+            clearInterval(locationInterval)
+            socket.off('new-ride', handleNewRide)
+        }
+    }, [captain?._id, socket])
 
     async function confirmRide() {
+        if (!ride?._id) throw new Error('No ride is selected.')
 
-        const response = await axios.post(`${import.meta.env.VITE_BASE_URL}/rides/confirm`, {
+        try {
+            const response = await axios.post(`${import.meta.env.VITE_BASE_URL}/rides/confirm`, {
+                rideId: ride._id
+            }, {
+                headers: {
+                    Authorization: `Bearer ${localStorage.getItem('token')}`
+                },
+                timeout: 15000
+            })
 
-            rideId: ride._id,
-            captainId: captain._id,
-
-
-        }, {
-            headers: {
-                Authorization: `Bearer ${localStorage.getItem('token')}`
-            }
-        })
-
-        setRidePopupPanel(false)
-        setConfirmRidePopupPanel(true)
-
+            setRide(response.data)
+            setRideError('')
+            setRidePopupPanel(false)
+            setConfirmRidePopupPanel(true)
+            return response.data
+        } catch (error) {
+            console.error('Unable to confirm ride', error)
+            setRideError(error.response?.data?.message || 'Unable to accept this ride. Please try again.')
+            throw error
+        }
     }
 
 
@@ -118,8 +130,8 @@ const CaptainHome = () => {
                 <RidePopUp
                     ride={ride}
                     setRidePopupPanel={setRidePopupPanel}
-                    setConfirmRidePopupPanel={setConfirmRidePopupPanel}
                     confirmRide={confirmRide}
+                    rideError={rideError}
                 />
             </div>
             <div ref={confirmRidePopupPanelRef} className='fixed w-full h-screen z-10 bottom-0 translate-y-full bg-white px-3 py-10 pt-12'>

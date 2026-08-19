@@ -18,24 +18,30 @@ const CaptainProtectWrapper = ({
     useEffect(() => {
         if (!token) {
             navigate('/captain-login')
+            return undefined
         }
 
+        let cancelled = false
         axios.get(`${import.meta.env.VITE_BASE_URL}/captains/profile`, {
             headers: {
                 Authorization: `Bearer ${token}`
-            }
+            },
+            timeout: 12000
         }).then(response => {
-            if (response.status === 200) {
+            if (!cancelled && response.status === 200) {
                 setCaptain(response.data.captain)
                 setIsLoading(false)
             }
         })
-            .catch(err => {
+            .catch(() => {
+                if (cancelled) return
 
                 localStorage.removeItem('token')
                 navigate('/captain-login')
             })
-    }, [ token ])
+
+        return () => { cancelled = true }
+    }, [ navigate, setCaptain, token ])
 
     
 

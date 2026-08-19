@@ -72,8 +72,8 @@ const UpiAppFlow = ({ app, fare, onSuccess, onClose }) => {
     const [step2, setStep2] = useState('idle'); // idle | processing | success
 
     const dummyAccounts = [
-        { id: 1, name: 'Shubham Kumawat', upiId: 'shubham.kumawat@' + app.upiSuffix },
-        { id: 2, name: 'Mayank Shekhawat', upiId: 'mayank.shekhawat@' + app.upiSuffix },
+        { id: 1, name: 'Raghuvendra', upiId: 'raghuvendra@' + app.upiSuffix },
+        { id: 2, name: 'Kanishk', upiId: 'kanishk@' + app.upiSuffix },
     ];
 
     const banks = [
@@ -318,6 +318,8 @@ const ConfirmRide = (props) => {
     const [showCardModal, setShowCardModal] = useState(false);
     const [upiApp, setUpiApp] = useState(null);
     const [showCashSuccess, setShowCashSuccess] = useState(false);
+    const [creatingRide, setCreatingRide] = useState(false);
+    const [rideError, setRideError] = useState('');
 
     const fare = props.fare[props.vehicleType];
 
@@ -391,21 +393,38 @@ const ConfirmRide = (props) => {
         // UPI is handled by clicking app directly
     };
 
+    const completeBooking = async (method) => {
+        if (creatingRide) return;
+
+        setCreatingRide(true);
+        setRideError('');
+
+        try {
+            await props.createRide();
+            saveRideHistory(method);
+            props.setVehicleFound(true);
+            props.setConfirmRidePanel(false);
+        } catch (error) {
+            console.error('Unable to create ride', error);
+            const validationMessage = error.response?.data?.errors
+                ?.map(item => item.msg || item.message)
+                .filter(Boolean)
+                .join(', ')
+            setRideError(error.response?.data?.message || validationMessage || error.message || 'We could not create the ride. Please try again.');
+        } finally {
+            setCreatingRide(false);
+        }
+    };
+
     const handlePaymentDone = (method) => {
         setShowCardModal(false);
         setUpiApp(null);
-        saveRideHistory(method);
-        props.setVehicleFound(true);
-        props.setConfirmRidePanel(false);
-        props.createRide(method);
+        completeBooking(method);
     };
 
     const handleCashDone = () => {
         setShowCashSuccess(false);
-        saveRideHistory('Cash');
-        props.setVehicleFound(true);
-        props.setConfirmRidePanel(false);
-        props.createRide('cash');
+        completeBooking('Cash');
     };
 
     return (
@@ -415,6 +434,12 @@ const ConfirmRide = (props) => {
             </h5>
 
             <h3 className='text-2xl font-bold mb-4'>Confirm your Ride</h3>
+            {creatingRide && (
+                <p className='mb-3 text-sm text-gray-500' role='status'>Creating your ride…</p>
+            )}
+            {rideError && (
+                <p className='mb-3 text-sm text-red-600' role='alert'>{rideError}</p>
+            )}
 
             {/* Ride summary */}
             <div className='flex items-center gap-4 mb-4 bg-gray-50 p-3 rounded-2xl'>
@@ -504,8 +529,8 @@ const ConfirmRide = (props) => {
                 {/* Confirm button — right aligned */}
                 {paymentMethod && paymentMethod !== 'upi' && (
                     <div className='flex justify-end mt-2'>
-                        <button onClick={handleConfirmPayment}
-                            className='flex items-center gap-2 bg-black text-white font-bold px-6 py-3.5 rounded-xl shadow-lg active:scale-95 transition-all hover:bg-gray-900'>
+                        <button onClick={handleConfirmPayment} disabled={creatingRide}
+                            className='flex items-center gap-2 bg-black text-white font-bold px-6 py-3.5 rounded-xl shadow-lg active:scale-95 transition-all hover:bg-gray-900 disabled:opacity-50 disabled:cursor-not-allowed'>
                             {paymentMethod === 'card' ? 'Pay by Card' : 'Confirm Payment'}
                             <span className="text-lg">›</span>
                         </button>
